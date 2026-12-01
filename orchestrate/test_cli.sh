@@ -1,18 +1,16 @@
 #!/usr/bin/env bash
-# Exercise the agent end to end with `orchestrate chat ask` (no UI needed).
-#   ./orchestrate/test_cli.sh            connection check only
-#   ./orchestrate/test_cli.sh full       full demo conversation (records
-#                                        case actions to Kafka!)
+# Talk to the agent from the CLI (no UI needed). `orchestrate chat ask`
+# opens an interactive session: it asks the first question, then waits for
+# more input in the same thread. Type q to leave.
 set -uo pipefail
 AGENT=${AGENT:-fraud_analyst_agent}
-ask() { printf '\n\033[1m>>> %s\033[0m\n' "$1"; orchestrate chat ask --agent-name "$AGENT" "$1" --include-reasoning; }
-
-ask "Is the Confluent connection working?"
-[[ "${1:-}" == full ]] || exit 0
-
-ask "What needs attention right now?"
-ask "Investigate the customer with the most open alerts and recommend what to do."
-echo
-echo "Multi-turn approval needs the same thread. Re-run the last question"
-echo "interactively and answer 'Approved' yourself:"
-echo "  orchestrate chat ask --agent-name $AGENT"
+cat <<TXT
+Opening an interactive chat with $AGENT. After the first answer, try:
+  What needs attention right now?
+  Investigate the customer with the most open alerts and recommend what to do.
+  Approved
+  Draft the customer message.
+Type q to quit. Stuck at "Waiting for response..." for 3+ minutes? Ctrl-C and run:
+  orchestrate chat ask --agent-name $AGENT "Is the Confluent connection working?" --include-reasoning --capture-logs
+TXT
+orchestrate chat ask --agent-name "$AGENT" "Is the Confluent connection working?" --include-reasoning "$@"

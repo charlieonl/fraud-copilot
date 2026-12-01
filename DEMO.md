@@ -1,5 +1,7 @@
 # Confluent + watsonx Orchestrate fraud demo (Nomos)
 
+Full from-scratch setup, expected outputs and troubleshooting: [docs/SETUP.md](docs/SETUP.md).
+
 No OpenShift, no alert API, no database. Two products, talking directly:
 
     synthetic events --> Confluent topics --> ksqlDB rules --> alert topics
