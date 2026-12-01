@@ -21,28 +21,41 @@ python3 streaming/ksqldb/apply_ksql.py --url $KSQL
 # 2. Reference data: 200 customer baselines + 367 trusted devices
 python3 -m streaming.producers.reference_loader --sink ksql
 
-# 3. Orchestrate on Software Hub (check flags with `orchestrate env add --help`)
-orchestrate env add -n nomos -u <WxO instance URL from Software Hub> --type cpd
-orchestrate env activate nomos
-orchestrate models list                       # pick a model, put it in the agent YAML
-orchestrate tools import -k python -f orchestrate/tools/confluent_tools.py \
-  -r orchestrate/tools/confluent_requirements.txt
-orchestrate agents import -f orchestrate/agents/fraud_analyst_agent.yaml
+# 3. Orchestrate on Software Hub: everything, from the CLI
+#    (connection, 6 tools, policy knowledge base, 2 agents)
+WXO_URL=<WxO instance URL from Software Hub> ./orchestrate/setup_orchestrate.sh   # first run lists models
+WXO_LLM=<model id> ./orchestrate/setup_orchestrate.sh                             # does the rest
+./orchestrate/test_cli.sh            # CLI chat: connection check (no UI needed)
 ```
 
-First test in the Orchestrate chat: "Is the Confluent connection working?"
-(calls check_confluent_connection).
+What gets built:
+- connection `confluent_ksqldb` (key-value: `ksql_url`, `tls_verify`)
+- 6 tools: check_confluent_connection, get_fraud_summary, list_fraud_alerts,
+  get_alert, get_customer_context, record_case_action
+- knowledge base `fraud_response_policies`: the 7 policy docs in
+  `orchestrate/knowledge/` (sources: `data-gen/fixtures/policies/*.md`)
+- `customer_outreach_agent` (drafts customer SMS/email per policy) as a
+  collaborator of `fraud_analyst_agent` (welcome text + 3 starter prompts)
+
+While the UI is down, everything can be exercised with
+`orchestrate chat ask --agent-name fraud_analyst_agent` (interactive keeps
+the thread, so you can answer "Approved").
 
 ## If check_confluent_connection fails
 
-The tools try `http://ksqldb.confluent.svc.cluster.local:8088` (in-cluster)
-first, then the Control Center relay, and the reply says which one worked.
-If both fail, the error lists why for each:
-- SSL / certificate error on the relay: set `TLS_VERIFY` in
-  `confluent_tools.py` to a CA bundle path, or `False` for this demo
-  environment only, then re-import the tools.
-- Timeouts on both: the tool runtime has no route to either; tell me and
-  we'll switch approach.
+The tools try the URLs in the connection's `ksql_url` in order and the
+reply says which one worked; if all fail, the error lists why for each.
+Fix it without touching code, then re-run the check:
+
+```bash
+# e.g. relay only, skip TLS verification (demo environment only)
+for e in draft live; do orchestrate connections set-credentials -a confluent_ksqldb --env $e \
+  -e ksql_url=https://controlcenter-confluent.apps.sc-fin-cp4d.pok-lb.techzone.ibm.com/api/ksql/ksqldb \
+  -e tls_verify=false; done
+./orchestrate/test_cli.sh
+```
+
+Timeouts on every URL mean the tool runtime has no route to Confluent at all.
 
 `KSQL_URL` in `infra/.env` (for scripts on your Mac) must stay the Control
 Center relay URL: the `.svc.cluster.local` name only resolves inside the

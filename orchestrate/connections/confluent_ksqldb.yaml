@@ -1,0 +1,14 @@
+# Key-value connection holding the ksqlDB endpoint settings for the
+# Confluent tools. Values are set by setup_orchestrate.sh:
+#   ksql_url    comma list, tried in order
+#   tls_verify  true | false | path to a CA bundle
+spec_version: v1
+kind: connection
+app_id: confluent_ksqldb
+environments:
+  draft:
+    kind: key_value
+    type: team
+  live:
+    kind: key_value
+    type: team

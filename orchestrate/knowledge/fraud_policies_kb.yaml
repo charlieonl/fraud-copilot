@@ -1,0 +1,20 @@
+# Bank fraud-response policies: what each detection rule means, which
+# actions are permitted at each severity, escalation, and customer contact.
+# Sources: data-gen/fixtures/policies/*.md (converted with pandoc).
+spec_version: v1
+kind: knowledge_base
+name: fraud_response_policies
+description: >
+  The bank's fraud-response policies. Use to decide which actions are
+  permitted for an alert, given its rule (amount_anomaly, high_velocity,
+  multiple_failed_logins, new_or_unusual_device, impossible_travel) and
+  severity; for the escalation and human-approval rules; and for how to
+  word a customer contact message.
+documents:
+  - policy_escalation.docx
+  - policy_amount_anomaly.docx
+  - policy_high_velocity.docx
+  - policy_multiple_failed_logins.docx
+  - policy_new_or_unusual_device.docx
+  - policy_impossible_travel.docx
+  - policy_customer_contact.docx

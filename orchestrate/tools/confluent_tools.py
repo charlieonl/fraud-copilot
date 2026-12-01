@@ -7,8 +7,15 @@ recommended / approved actions back into a Kafka topic
 (fraud-copilot.case-actions) with ksqlDB INSERT. That topic is the audit
 trail you can show in Control Center.
 
-KSQL_URLS lists the endpoints tried in order: the in-cluster ksqlDB service,
-then the Control Center relay of the ksqlDB REST API (no login).
+Endpoint settings come from the Orchestrate key-value connection
+`confluent_ksqldb` (keys: ksql_url, tls_verify), so switching endpoints is a
+CLI command, not a code change:
+
+    orchestrate connections set-credentials -a confluent_ksqldb --env draft \
+      -e ksql_url=<url>[,<url2>] -e tls_verify=true|false|<ca-bundle-path>
+
+If the connection has no values, the defaults below are used: the in-cluster
+ksqlDB service first, then the Control Center relay (no login).
 """
 
 from __future__ import annotations
@@ -17,9 +24,18 @@ import datetime as dt
 import json
 
 import requests
-from ibm_watsonx_orchestrate.agent_builder.tools import tool
+from ibm_watsonx_orchestrate.agent_builder.connections import ConnectionType
+from ibm_watsonx_orchestrate.agent_builder.tools import ToolPermission, tool
 
-# Tried in order; the first one that answers is used for the rest of the run.
+try:  # only available inside the Orchestrate tool runtime
+    from ibm_watsonx_orchestrate.run import connections
+except Exception:  # noqa: BLE001
+    connections = None
+
+APP_ID = "confluent_ksqldb"
+_CREDS = [{"app_id": APP_ID, "type": ConnectionType.KEY_VALUE}]
+
+# Defaults, tried in order; the first one that answers is used for the run.
 # 1. In-cluster ksqlDB service (as listed in Software Hub): direct, plain HTTP.
 # 2. Control Center relay (no login): works wherever the route is reachable.
 KSQL_URLS = [
@@ -45,15 +61,40 @@ STATUSES = {"recommended", "approved", "rejected"}
 _HEADERS = {"Content-Type": "application/vnd.ksql.v1+json; charset=utf-8"}
 
 
+def _settings() -> tuple[list[str], bool | str]:
+    """ksqlDB URLs and TLS setting, from the connection if it has values."""
+    urls, verify = KSQL_URLS, TLS_VERIFY
+    try:
+        kv = connections.key_value(APP_ID) if connections else {}
+    except Exception:  # noqa: BLE001 - connection not bound/set: use defaults
+        kv = {}
+    kv = kv or {}
+    if kv.get("ksql_url"):
+        urls = [u.strip().rstrip("/") for u in str(kv["ksql_url"]).split(",") if u.strip()]
+    tv = str(kv.get("tls_verify", "")).strip()
+    if tv.lower() in ("false", "0", "no"):
+        verify = False
+    elif tv.lower() in ("true", "1", "yes"):
+        verify = True
+    elif tv:
+        verify = tv  # path to a CA bundle
+    return urls, verify
+
+
+def _verify() -> bool | str:
+    return _settings()[1]
+
+
 def _base() -> str:
     """Return the first reachable ksqlDB URL (cached)."""
     global _ksql_url
     if _ksql_url:
         return _ksql_url
     errors = []
-    for url in KSQL_URLS:
+    urls, verify = _settings()
+    for url in urls:
         try:
-            r = requests.get(f"{url}/info", timeout=8, verify=TLS_VERIFY)
+            r = requests.get(f"{url}/info", timeout=8, verify=verify)
             if r.status_code == 200:
                 _ksql_url = url
                 return url
@@ -71,7 +112,7 @@ def _pull(sql: str) -> list[dict]:
     """Run a ksqlDB pull query and return rows as dicts keyed by column name."""
     r = requests.post(f"{_base()}/query", headers=_HEADERS,
                       data=json.dumps({"ksql": sql, "streamsProperties": {}}),
-                      timeout=TIMEOUT, verify=TLS_VERIFY)
+                      timeout=TIMEOUT, verify=_verify())
     if r.status_code != 200:
         raise RuntimeError(f"ksqlDB {r.status_code}: {r.text[:300]}")
     body = r.text.strip()
@@ -101,7 +142,7 @@ def _pull(sql: str) -> list[dict]:
 def _exec(sql: str) -> None:
     r = requests.post(f"{_base()}/ksql", headers=_HEADERS,
                       data=json.dumps({"ksql": sql, "streamsProperties": {}}),
-                      timeout=TIMEOUT, verify=TLS_VERIFY)
+                      timeout=TIMEOUT, verify=_verify())
     if r.status_code != 200:
         raise RuntimeError(f"ksqlDB {r.status_code}: {r.text[:300]}")
 
@@ -127,7 +168,7 @@ def _actioned_alert_ids() -> set[str]:
         return set()
 
 
-@tool
+@tool(expected_credentials=_CREDS, permission=ToolPermission.READ_ONLY)
 def check_confluent_connection() -> str:
     """Check that the agent can reach Confluent ksqlDB. Use when another tool fails
     or when the user asks whether the Confluent connection is working.
@@ -137,13 +178,44 @@ def check_confluent_connection() -> str:
     """
     try:
         url = _base()
-        r = requests.get(f"{url}/info", timeout=TIMEOUT, verify=TLS_VERIFY)
+        r = requests.get(f"{url}/info", timeout=TIMEOUT, verify=_verify())
         return f"Connected via {url} -> HTTP {r.status_code}: {r.text[:300]}"
     except Exception as e:  # noqa: BLE001 - surface any network/TLS error to the user
         return str(e)
 
 
-@tool
+@tool(expected_credentials=_CREDS, permission=ToolPermission.READ_ONLY)
+def get_fraud_summary() -> dict:
+    """Get a dashboard-style summary of fraud alerts from Confluent: totals by
+    detection rule and by severity, how many are still open versus already
+    actioned, and the customers with the most open alerts.
+
+    Returns:
+        A dictionary with total_alerts, open_alerts, actioned_alerts,
+        by_rule, by_severity and top_customers (open alert counts).
+    """
+    alerts = _all_alerts()
+    done = _actioned_alert_ids()
+    open_ = [a for a in alerts if a.get("alert_id") not in done]
+    by_rule: dict[str, int] = {}
+    by_sev: dict[str, int] = {}
+    by_cust: dict[str, int] = {}
+    for a in open_:
+        by_rule[a.get("rule_triggered") or "unknown"] = by_rule.get(a.get("rule_triggered") or "unknown", 0) + 1
+        by_sev[a.get("severity") or "unknown"] = by_sev.get(a.get("severity") or "unknown", 0) + 1
+        by_cust[a.get("customer_id") or "unknown"] = by_cust.get(a.get("customer_id") or "unknown", 0) + 1
+    top = sorted(by_cust.items(), key=lambda kv: kv[1], reverse=True)[:5]
+    return {
+        "total_alerts": len(alerts),
+        "open_alerts": len(open_),
+        "actioned_alerts": len(alerts) - len(open_),
+        "by_rule": by_rule,
+        "by_severity": by_sev,
+        "top_customers": [{"customer_id": c, "open_alerts": n} for c, n in top],
+    }
+
+
+@tool(expected_credentials=_CREDS, permission=ToolPermission.READ_ONLY)
 def list_fraud_alerts(rule: str = "", severity: str = "", only_open: bool = True, limit: int = 10) -> list[dict]:
     """List the most recent fraud alerts raised by the real-time detection rules
     running in Confluent (ksqlDB), newest first.
@@ -172,7 +244,7 @@ def list_fraud_alerts(rule: str = "", severity: str = "", only_open: bool = True
     return alerts[: max(1, limit)]
 
 
-@tool
+@tool(expected_credentials=_CREDS, permission=ToolPermission.READ_ONLY)
 def get_alert(alert_id: str) -> dict:
     """Get one fraud alert with its full evidence.
 
@@ -186,7 +258,7 @@ def get_alert(alert_id: str) -> dict:
     return hits[0] if hits else {"error": f"no alert with id {alert_id}"}
 
 
-@tool
+@tool(expected_credentials=_CREDS, permission=ToolPermission.READ_ONLY)
 def get_customer_context(customer_id: str) -> dict:
     """Get everything Confluent knows about a customer, for investigating an alert:
     their normal spending baseline, trusted devices, recent transactions and logins,
@@ -218,7 +290,7 @@ def get_customer_context(customer_id: str) -> dict:
     }
 
 
-@tool
+@tool(expected_credentials=_CREDS, permission=ToolPermission.READ_WRITE)
 def record_case_action(alert_id: str, action_type: str, status: str = "recommended", notes: str = "") -> str:
     """Record a decision about an alert by writing it to the Kafka topic
     fraud-copilot.case-actions (the audit trail).
