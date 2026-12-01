@@ -31,7 +31,8 @@ mk diag_collab $'tools: [check_confluent_connection]\ncollaborators: [customer_o
 for a in $VARIANTS; do orchestrate agents import -f "$D/$a.yaml" >/dev/null && echo "imported $a"; done
 for a in $VARIANTS; do
   printf '\n\033[1m===== %s\033[0m\n' "$a"
-  # q on stdin ends the interactive session after the first answer
-  echo q | orchestrate chat ask --agent-name "$a" "Is the Confluent connection working?" --include-reasoning 2>&1 \
-    | grep -vE '^[│╭╰ ]*$' | tail -25
+    # Streams output live. If it doesn't exit after the answer, type q (or Ctrl-C).
+  SECONDS=0
+  orchestrate chat ask --agent-name "$a" "Is the Confluent connection working?" --include-reasoning
+  echo "($a took ${SECONDS}s)"
 done
