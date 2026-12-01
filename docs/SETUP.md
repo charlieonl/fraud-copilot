@@ -307,8 +307,10 @@ for multi-turn tests (for example answering "Approved"). Add
 and prints the other demo prompts to paste.
 
 Pass criteria:
-1. The connection question answers "Connected via <url> -> HTTP 200 ...". **Open as
-   of 2026-12-01: first run stuck at "Waiting for response..."** (see §9).
+1. The connection question answers "Connected via <url> -> HTTP 200 ...". **Blocked as
+   of 2026-12-01: Nomos model backends are down** (see §9). Fallback:
+   Developer Edition on the Mac (`WXO_ENV=local KSQL_URLS=$KSQL ./orchestrate/setup_orchestrate.sh`),
+   which can reach the Control Center relay over the VPN.
 2. "What needs attention right now?" calls `get_fraud_summary` and lists alerts.
 3. After `python3 -m demo.trigger_account_takeover`, "Investigate <customer>"
    cites the evidence and the policy, then records a recommendation;
@@ -353,7 +355,7 @@ Then rebuild with §5 and §6. Old smoke-test data (`cust_smoketest_01`,
 | `curl` / scripts can't reach Control Center | Not on the IBM VPN; or running from the Cowork VM (blocked, `403 from proxy`). |
 | `env add` asks to update `nomos` | The env already exists; answer Y, or leave out `WXO_URL`. |
 | `check_confluent_connection` lists errors for every URL | TLS: set `tls_verify` to a CA bundle or `false` (§6.5). Timeouts on every URL: the tool runtime has no network route to Confluent. |
-| **`chat ask` stuck at "Waiting for response..."** (2026-12-01, open) | Not diagnosed yet. Likely causes: the first tool run builds the Python runtime (`pip install requests`), which is slow or blocked if the cluster can't reach PyPI; the in-cluster URL hanging; or LLM latency. Wait about 3 minutes, then Ctrl-C and rerun with `--include-reasoning --capture-logs` to see whether a tool was called and what it logged. |
+| **`chat ask` stuck at "Waiting for response..."** or `I have encountered an error` | **Diagnosed 2026-12-01: the platform's model backends are down, not our setup.** A bare agent (no tools, KB or collaborators, `orchestrate/diagnose_agent.sh`) hung 4+ min on `watsonx/openai/gpt-oss-120b`; Orchestrate's internal `ibm/granite-3-2-8b-instruct` returned a 500; `virtual-model/openai/qwen38-flash-next` returned an OpenShift "Application is not available" 503 (route up, pods down). Same root cause as the Orchestrate UI not loading. Ask the Nomos admin to check the watsonx.ai inference / model gateway pods. Quick re-test: `time orchestrate chat ask --agent-name diag_bare "Say hello."` |
 | Windowed alerts (failed logins, velocity) don't appear | They emit when the window closes and stream time advances, so keep traffic flowing. The trigger script trickles events for 4 min for this reason. |
 | A burst splits into two smaller alerts | Tumbling-window boundary; expected, and the same as the Flink version. |
 | impossible_travel fires twice | One alert per earlier qualifying login; expected. |
@@ -369,7 +371,7 @@ Then rebuild with §5 and §6. Old smoke-test data (`cust_smoketest_01`,
 | Nov 18 | Nomos assessed: self-managed CP with ksqlDB (no Flink), internal-only brokers, Software Hub Orchestrate. |
 | Nov 20 (Day 7) | Found the Control Center ksqlDB relay; ported the 5 rules to ksqlDB, deployed and smoke-tested all 5; added `--sink ksql` and `reference_loader`. |
 | Nov 24 (Day 8) | Dropped alert-api/OpenShift: direct ksqlDB tools (`confluent_tools.py`), human-in-the-loop agent, `case_actions`, account-takeover trigger, `DEMO.md`. |
-| Dec 1 (Day 9) | Committed it all on branch `nomos` (`e3a59cb`). The Orchestrate UI is down, so we went CLI-only: key-value connection, 6th tool, policy KB, outreach collaborator agent, starter prompts, `setup_orchestrate.sh`, `test_cli.sh` (`657d46d`). Applied `case_actions` and loaded reference data on Nomos; imported the connection, tools, KB and agents successfully. The first `chat ask` hung (open). |
+| Dec 1 (Day 9) | Committed it all on branch `nomos` (`e3a59cb`). The Orchestrate UI is down, so we went CLI-only: key-value connection, 6th tool, policy KB, outreach collaborator agent, starter prompts, `setup_orchestrate.sh`, `test_cli.sh` (`657d46d`). Applied `case_actions` and loaded reference data on Nomos; imported the connection, tools, KB and agents successfully. `chat ask` failed even for a bare agent: Nomos LLM backends down (reported to the admin). |
 
 Older, unused in this version: `services/alert-api`, `infra/openshift`,
 `orchestrate/tools/alert_api_tools.py`, `orchestrate/agents/fraud_investigation_agent.yaml`,
