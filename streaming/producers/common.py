@@ -83,13 +83,20 @@ KSQL_TARGETS = {
     "fraud-copilot.login-events": (
         "login_stream",
         ["event_id", "customer_id", "device_id", "ip_address", "location",
-         "auth_method", "success", "failure_reason"],
+         "auth_method", "success", "failure_reason", "device_name"],
+        None,
+    ),
+    "fraud-copilot.payments": (
+        "payments",
+        ["payment_id", "customer_id", "account_id", "amount", "currency", "rail",
+         "payee_id", "payee_name", "payee_is_new", "device_id", "location"],
         None,
     ),
     "fraud-copilot.customer-profiles": (
         "customer_profiles",
         ["customer_id", "avg_transaction_amount", "stddev_transaction_amount",
-         "avg_daily_transaction_count"],
+         "avg_daily_transaction_count", "name", "home_city", "home_country", "card_last4",
+         "phone_last4"],
         None,
     ),
     "fraud-copilot.trusted-devices": (

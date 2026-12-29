@@ -35,6 +35,7 @@ def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("--customer", default=None)
     p.add_argument("--trickle-seconds", type=int, default=240)
+    p.add_argument("--exclude", nargs="*", default=[], help="customers to keep out of the background traffic")
     a = p.parse_args()
     url = os.environ.get("KSQL_URL")
     if not url:
@@ -70,13 +71,18 @@ def main() -> None:
     _ksql_post(url, stmts)
     print(f"Sent {len(stmts)} attack events. Instant alerts should appear now; windowed ones in ~3-4 min.")
 
-    others = [x for x in profiles if x != cid]
+    # Background traffic must look normal: each login uses one of that
+    # customer's trusted devices, so it doesn't fire new_or_unusual_device.
+    trusted_by_cust: dict = {}
+    for d in devices:
+        trusted_by_cust.setdefault(d["customer_id"], d["device_id"])
+    others = [x for x in profiles if x != cid and x in trusted_by_cust and x not in a.exclude]
     end = time.time() + a.trickle_seconds
     while time.time() < end:
         o = customers[random.choice(others)]
         ol = {"city": o["home_location"]["city"], "country": o["home_location"]["country"]}
         _ksql_post(url, [
-            _ksql_insert(L, ev(customer_id=o["customer_id"], device_id="dev_bg", ip_address="10.0.0.2",
+            _ksql_insert(L, ev(customer_id=o["customer_id"], device_id=trusted_by_cust[o["customer_id"]], ip_address="10.0.0.2",
                 location=ol, auth_method="otp", success=True, failure_reason=None), None),
             _ksql_insert(T, ev(customer_id=o["customer_id"], account_id=o["accounts"][0]["account_id"],
                 card_id=o["accounts"][0]["cards"][0]["card_id"], amount=round(random.uniform(10, 80), 2),

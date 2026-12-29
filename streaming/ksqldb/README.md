@@ -6,12 +6,15 @@ Flink files stay in the repo for the Confluent Cloud version.
 
 | File | Creates | Writes topic |
 |---|---|---|
-| `00_sources.sql` | `txn_stream`, `login_stream`, `login_stream_b`, `customer_profiles`, `trusted_devices` | input topics + 2 reference topics |
+| `00_sources.sql` | `txn_stream`, `login_stream`, `login_stream_b`, `payments`, `customer_profiles`, `trusted_devices` | input topics + 2 reference topics |
 | `01_amount_anomaly.sql` | stream-table join on the customer's baseline | `fraud-copilot.alerts.amount-anomaly` |
 | `02_high_velocity.sql` | 2-min tumbling window per card, `EMIT FINAL` | `fraud-copilot.alerts.high-velocity` |
 | `03_multiple_failed_logins.sql` | 3-min tumbling window per customer, `EMIT FINAL` | `fraud-copilot.alerts.multiple-failed-logins` |
 | `04_new_or_unusual_device.sql` | left join against trusted devices | `fraud-copilot.alerts.new-or-unusual-device` |
 | `05_impossible_travel.sql` | stream-stream join within 20 min | `fraud-copilot.alerts.impossible-travel` |
+| `06_case_actions.sql` | audit stream for agent + analyst actions | `fraud-copilot.case-actions` |
+| `07_auto_containment.sql` | automatic hold / text per alert severity | `fraud-copilot.case-actions` |
+| `08_risky_transfer.sql` | `payments` re-keyed by customer:device, stream-stream join to new-device alerts within 15 min, new payee only; plus `transfer_hold` + `account_lock` rows | `fraud-copilot.alerts.risky-transfer`, `fraud-copilot.case-actions` |
 
 Apply with `apply_ksql.py` (standard-library Python, talks to the ksqlDB
 REST API). On Nomos you can also paste each file into Control Center's

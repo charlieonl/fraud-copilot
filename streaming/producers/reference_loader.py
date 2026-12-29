@@ -30,6 +30,11 @@ PROFILE_FIELDS = (
     "avg_transaction_amount",
     "stddev_transaction_amount",
     "avg_daily_transaction_count",
+    "name",
+    "home_city",
+    "home_country",
+    "card_last4",
+    "phone_last4",
 )
 DEVICE_FIELDS = ("customer_id", "device_id", "device_type", "os")
 
@@ -41,8 +46,15 @@ def main() -> None:
     p.add_argument("--devices-topic", default="fraud-copilot.trusted-devices")
     args = p.parse_args()
 
+    customers = {c["customer_id"]: c for c in load_fixture("customers.json")}
     profiles = Sink(args.sink, args.profiles_topic)
     for row in load_fixture("customer_behavior.json"):
+        c = customers.get(row["customer_id"], {})
+        home = c.get("home_location", {})
+        row = {**row, "name": c.get("name"), "home_city": home.get("city"),
+               "home_country": home.get("country"),
+               "card_last4": (c.get("accounts") or [{}])[0].get("cards", [{}])[0].get("last4"),
+               "phone_last4": (c.get("phone") or "")[-4:] or None}
         profiles.send({k: row.get(k) for k in PROFILE_FIELDS}, key=row["customer_id"])
     profiles.flush()
 

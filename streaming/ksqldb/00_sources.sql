@@ -16,6 +16,12 @@
 -- input fields are matched case-insensitively, so `customer_id` in the
 -- JSON fills CUSTOMER_ID here. `location` is backticked to keep it out of
 -- any keyword trouble; reference it as `location`->country.
+--
+-- Dec 16: login events gained an optional device_name (friendly name from
+-- the digital-banking app, e.g. "Unrecognized Samsung Galaxy S24") and
+-- customer_profiles gained phone_last4 (verified phone on file). Both are
+-- appended at the end; CREATE ... IF NOT EXISTS won't alter an existing
+-- stream, so apply them with the full reset in demo/prepare_demo.sh.
 
 CREATE STREAM IF NOT EXISTS txn_stream (
   event_id STRING,
@@ -43,7 +49,8 @@ CREATE STREAM IF NOT EXISTS login_stream (
   `location` STRUCT<city STRING, country STRING>,
   auth_method STRING,
   success BOOLEAN,
-  failure_reason STRING
+  failure_reason STRING,
+  device_name STRING
 ) WITH (
   KAFKA_TOPIC = 'fraud-copilot.login-events',
   VALUE_FORMAT = 'JSON',
@@ -60,10 +67,35 @@ CREATE STREAM IF NOT EXISTS login_stream_b (
   `location` STRUCT<city STRING, country STRING>,
   auth_method STRING,
   success BOOLEAN,
-  failure_reason STRING
+  failure_reason STRING,
+  device_name STRING
 ) WITH (
   KAFKA_TOPIC = 'fraud-copilot.login-events',
   VALUE_FORMAT = 'JSON'
+);
+
+-- Outgoing payments from digital banking (instant transfers on the RTP
+-- rail in the demo). payee_is_new = the payee was added in this session /
+-- has never been paid before, as reported by the payee service. Rule 08
+-- (08_risky_transfer.sql) joins these to new-device logins. Added for the
+-- Dec 18 live account-takeover scenario (demo/trigger_live_takeover.py).
+-- As with the other sources, `timestamp` is left out; ROWTIME is used.
+CREATE STREAM IF NOT EXISTS payments (
+  payment_id STRING,
+  customer_id STRING,
+  account_id STRING,
+  amount DOUBLE,
+  currency STRING,
+  rail STRING,
+  payee_id STRING,
+  payee_name STRING,
+  payee_is_new BOOLEAN,
+  device_id STRING,
+  `location` STRUCT<city STRING, country STRING>
+) WITH (
+  KAFKA_TOPIC = 'fraud-copilot.payments',
+  VALUE_FORMAT = 'JSON',
+  PARTITIONS = 3
 );
 
 -- Reference data, loaded by streaming/producers/reference_loader.py from
@@ -78,7 +110,12 @@ CREATE TABLE IF NOT EXISTS customer_profiles (
   customer_id STRING PRIMARY KEY,
   avg_transaction_amount DOUBLE,
   stddev_transaction_amount DOUBLE,
-  avg_daily_transaction_count DOUBLE
+  avg_daily_transaction_count DOUBLE,
+  name STRING,
+  home_city STRING,
+  home_country STRING,
+  card_last4 STRING,
+  phone_last4 STRING
 ) WITH (
   KAFKA_TOPIC = 'fraud-copilot.customer-profiles',
   KEY_FORMAT = 'KAFKA',
@@ -101,3 +138,16 @@ CREATE TABLE IF NOT EXISTS trusted_devices (
   VALUE_FORMAT = 'JSON',
   PARTITIONS = 3
 );
+
+-- Queryable copies of the two reference tables. A table declared directly
+-- over a topic (above) can be joined and inserted into, but ksqlDB refuses
+-- pull queries on it ("table isn't queryable"). These CTAS copies are
+-- materialized, so the agent's tools and demo/check_demo_state.py can look
+-- customers and devices up. Applied on Nomos 2026-12-09.
+CREATE TABLE IF NOT EXISTS customer_profiles_q
+  WITH (KAFKA_TOPIC = 'fraud-copilot.internal.customer-profiles-q', VALUE_FORMAT = 'JSON', PARTITIONS = 3)
+  AS SELECT * FROM customer_profiles EMIT CHANGES;
+
+CREATE TABLE IF NOT EXISTS trusted_devices_q
+  WITH (KAFKA_TOPIC = 'fraud-copilot.internal.trusted-devices-q', VALUE_FORMAT = 'JSON', PARTITIONS = 3)
+  AS SELECT * FROM trusted_devices EMIT CHANGES;

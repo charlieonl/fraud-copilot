@@ -1,19 +1,26 @@
 # Policy: Multiple Failed Logins
 
-**Rule:** `multiple_failed_logins` — several failed authentication attempts
-followed by a success, or an unresolved string of failures.
+**Rule:** `multiple_failed_logins` — 3 or more failed logins for a customer
+within a 3-minute window (high severity at 5 or more).
 
-## Permitted actions by severity
+## Automatic containment (already done)
 
-- **low** (2-3 failures, then success from a known device) — no action.
-- **medium** (4+ failures, then success from a known device, or 2-3
-  failures from a new device) — recommend `contact_customer`.
-- **high** (4+ failures then success from a new/unusual device, or
-  failures followed by a high-value transaction) — recommend
-  `card_lock` and `escalate`.
+- **medium** (3-4 failures): "Was this you?" text sent.
+- **high** (5+ failures): `temporary_hold` on card and online banking, plus
+  the text.
+
+## Case resolution (recommend; analyst approves)
+
+- **Credential stuffing or takeover likely** — failures from a new device or
+  foreign location, or followed by a successful login and unusual
+  transactions: recommend `keep_hold`, `escalate`, and `contact_customer`
+  (the customer should reset their password); add `reissue_card` and
+  `reverse_transactions` if fraudulent charges followed.
+- **Customer mistyped their password** — failures from a trusted device in
+  the home location, nothing else unusual: recommend `release_hold` (if
+  held) or `no_action`.
 
 ## Notes for the investigating agent
 
-Distinguish a customer who mistyped a password from a credential-stuffing
-attempt: check whether the device and location match the customer's
-history. A new device *and* a new location together is a strong signal.
+A new device *and* a new location together is a strong signal. Check the
+devices and locations in the customer's recent logins.

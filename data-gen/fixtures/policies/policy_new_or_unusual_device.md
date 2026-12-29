@@ -1,20 +1,29 @@
 # Policy: New or Unusual Device
 
-**Rule:** `new_or_unusual_device` — activity from a device not previously
-associated with the customer.
+**Rule:** `new_or_unusual_device` — a successful login from a device not in
+the customer's trusted list. Low severity.
 
-## Permitted actions by severity
+## Automatic containment
 
-- **low** — a new device with no prior failed logins and a transaction
-  consistent with the customer's normal spend: no action, mark device as
-  seen.
-- **medium** — new device plus a transaction above the customer's typical
-  amount: recommend `contact_customer`.
-- **high** — new device, unusual location, and an above-average
-  transaction together: recommend `card_lock` and `escalate`.
+None. A new device alone is common (new phone, new browser), so the alert
+waits in the analyst queue. If other rules fired for the same customer, their
+containment (hold or text) already applies.
+
+## Case resolution (recommend; analyst approves)
+
+- **Alone, home location, normal activity** — recommend `trust_device`, or
+  `no_action`.
+- **With an unusual location or above-average spending** — recommend
+  `temporary_hold` (if not already held) and `contact_customer`.
+- **Part of a multi-signal pattern** (failed logins, impossible travel,
+  amount anomaly) — treat as account takeover: follow the strongest
+  co-occurring rule's policy, and recommend `escalate`.
+
+- **Followed by a payment to a new payee from the same device** — this is
+  the `risky_transfer` rule, which has already held the payment and locked
+  the account: follow the Risky Transfer policy.
 
 ## Notes for the investigating agent
 
-A new device alone is common and often legitimate (new phone, new
-browser). Only escalate when it co-occurs with another signal — amount,
+Only escalate when the device co-occurs with another signal: amount,
 location, or login failures.

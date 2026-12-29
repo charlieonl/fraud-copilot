@@ -43,7 +43,7 @@ for e in draft live; do
     -e "ksql_url=$KSQL_URLS" -e "tls_verify=$TLS_VERIFY"
 done
 
-step "Python tools (6) bound to the connection"
+step "Python tools (9) bound to the connection"
 orchestrate tools import -k python -f tools/confluent_tools.py \
   -r tools/confluent_requirements.txt -a confluent_ksqldb
 orchestrate tools list | grep -E 'confluent|fraud|alert|customer|case_action' || true
@@ -53,9 +53,18 @@ cp agents/fraud_analyst_agent.yaml agents/customer_outreach_agent.yaml "$BUILD/"
 sed -i.bak "s#__WXO_LLM__#${WXO_LLM}#" "$BUILD"/*.yaml && rm -f "$BUILD"/*.bak
 
 if [[ "${SKIP_KB:-0}" != 1 ]]; then
-  step "Knowledge base fraud_response_policies (7 policy docs)"
-  (cd knowledge && orchestrate knowledge-bases import -f fraud_policies_kb.yaml)
+  step "Knowledge base fraud_response_policies (8 policy docs)"
+  # Re-import updates the KB in place on ADK versions that support it. If it
+  # fails (e.g. "already exists" on older ADKs) don't abort before the agents
+  # are re-imported below; say how to force a refresh instead.
+  if ! (cd knowledge && orchestrate knowledge-bases import -f fraud_policies_kb.yaml); then
+    echo "!! KB import failed (it may already exist and this ADK can't update it)."
+    echo "!! To load the new policy_risky_transfer (\$1,000 threshold): "
+    echo "!!   orchestrate knowledge-bases remove -n fraud_response_policies && (cd orchestrate/knowledge && orchestrate knowledge-bases import -f fraud_policies_kb.yaml)"
+    echo "!! then re-run this script. Continuing with tools/agents..."
+  fi
   orchestrate knowledge-bases status --name fraud_response_policies || true
+  echo "Verify: in the agent chat ask 'Per the Risky Transfer policy, what amount does a transfer need to exceed?' -> expect \$1,000."
 else
   step "Skipping knowledge base; removing it from the agent specs"
   for f in "$BUILD"/*.yaml; do

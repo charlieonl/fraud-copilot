@@ -24,7 +24,7 @@ python3 streaming/ksqldb/apply_ksql.py --url $KSQL
 python3 -m streaming.producers.reference_loader --sink ksql
 
 # 3. Orchestrate on Software Hub: everything, from the CLI
-#    (connection, 6 tools, policy knowledge base, 2 agents)
+#    (connection, 9 tools, policy knowledge base, 2 agents)
 WXO_URL=<WxO instance URL from Software Hub> ./orchestrate/setup_orchestrate.sh   # first run lists models
 WXO_LLM=<model id> ./orchestrate/setup_orchestrate.sh                             # does the rest
 ./orchestrate/test_cli.sh            # CLI chat: connection check (no UI needed)
@@ -32,9 +32,11 @@ WXO_LLM=<model id> ./orchestrate/setup_orchestrate.sh                           
 
 What gets built:
 - connection `confluent_ksqldb` (key-value: `ksql_url`, `tls_verify`)
-- 6 tools: check_confluent_connection, get_fraud_summary, list_fraud_alerts,
-  get_alert, get_customer_context, record_case_action
-- knowledge base `fraud_response_policies`: the 7 policy docs in
+- 9 tools: get_attention_queue, get_case_brief (fixed-format replies the
+  agent relays verbatim), check_confluent_connection, get_fraud_summary,
+  list_fraud_alerts, get_alert, get_customer_context, record_recommendations,
+  decide_case
+- knowledge base `fraud_response_policies`: the 8 policy docs in
   `orchestrate/knowledge/` (sources: `data-gen/fixtures/policies/*.md`)
 - `customer_outreach_agent` (drafts customer SMS/email per policy) as a
   collaborator of `fraud_analyst_agent` (welcome text + 3 starter prompts)
@@ -63,7 +65,94 @@ Timeouts on every URL mean the tool runtime has no route to Confluent at all.
 Center relay URL: the `.svc.cluster.local` name only resolves inside the
 cluster.
 
-## Running the demo (about 10 minutes of the 20)
+## Dec 18 live run: account takeover stopped before the money leaves
+
+One customer, one story, all live. Jessica Lopez (`cust_e43ae54d66b4`,
+New York, `acct_2403246a2aec`):
+
+1. Attacker logs in successfully from an "Unrecognized Samsung Galaxy S24" in New York
+   -> `new_or_unusual_device` (low; nothing automatic, no other rule fires).
+2. ~20 s later, same device: RTP transfer of $2,450 to new payee
+   "Andrei Popescu" (`fraud-copilot.payments`).
+3. Rule 08 `alerts_risky_transfer` joins the two on customer + device
+   (within 15 min, amount over $1,000, new payee) -> `transfer_hold` + `account_lock` rows in
+   `fraud-copilot.case-actions`, actor `realtime_policy`, ~1 s. No windows.
+4. Orchestrate: "What happened with Jessica Lopez's held transfer?" ->
+   case summary + 4 recommendations -> type "Approved" -> `decide_case`
+   writes the approvals to the same audit topic and, because
+   `contact_customer` was approved, a `customer_notified` row with the exact
+   verification text. **The SMS gateway is a stub**: nothing is sent; in
+   production this calls the bank's SMS provider (see `_send_verification_sms`
+   in `orchestrate/tools/confluent_tools.py`).
+
+One-time deploy of the new pieces (tools, policy, agent). The ksqlDB side
+(payments stream, rule 08, new `device_name` / `phone_last4` columns) is
+deployed by the full reset in `prepare_demo.sh`: `CREATE ... IF NOT EXISTS`
+cannot add columns to existing streams, so don't apply 00/08 on their own.
+
+```bash
+cd ~/Downloads/fraud-copilot
+WXO_LLM=<model id> ./orchestrate/setup_orchestrate.sh   # re-imports tools, KB (8 docs), agents
+```
+
+Each rehearsal / the real run (the case is PRE-STAGED; nothing waits on stage):
+
+```bash
+./demo/prepare_demo.sh                       # T-30 min: reset (type RESET), ~4 min, ready check
+python3 -m demo.trigger_live_takeover --dry-run   # optional: see what will be sent
+```
+
+Then, ~5 min before going on, all off-screen:
+
+A. `python3 -m demo.trigger_live_takeover` (contained ~0.3 s after the transfer).
+B. Control Center ksqlDB editor (auto.offset.reset = Earliest): run the audit
+   query and refresh until the `transfer_hold` + `account_lock` rows show:
+
+```sql
+SELECT RECORDED_AT, ACTION_TYPE, STATUS, ACTOR, NOTES FROM case_actions WHERE ACTION_TYPE IN ('case_opened','transfer_hold','account_lock','keep_account_locked','cancel_transfer','contact_customer','reset_credentials','customer_notified') EMIT CHANGES;
+```
+
+C. Orchestrate web chat, new chat with fraud_analyst_agent: ask
+   "What happened with Jessica Lopez's held transfer?" and leave the case
+   waiting for approval.
+D. `python3 -m demo.check_demo_state` to confirm (held + locked, no other rules).
+E. On stage the only live step is typing "Approved"; then refresh Control
+   Center to show the approvals and `customer_notified` in the audit trail.
+
+Optional, spare terminal: `python3 -m demo.background_traffic --seconds 900`
+keeps the topics moving. Another rehearsal needs `prepare_demo.sh` first.
+
+If applying `08_risky_transfer.sql` fails on the `seconds_since_new_device_login`
+line (ROWTIME arithmetic in the join), swap it for the commented fallback
+directly below it in that file and re-run `prepare_demo.sh`.
+
+`approve` safety net: if "Approved" arrives before the agent recorded its
+recommendations, `decide_case` records the four standard risky-transfer
+recommendations itself, then approves them and sends the (simulated) text.
+
+Optional second query (the joined alert itself):
+
+```sql
+SELECT `generated_at`, `evidence`['amount'] AS amount, `evidence`['payee_name'] AS payee,
+       `evidence`['device_name'] AS device, `evidence`['seconds_since_new_device_login'] AS secs_after_login
+FROM alerts_risky_transfer EMIT CHANGES;
+```
+
+## Pitch run (Dec 15): deterministic flow (superseded)
+
+The scripted Show section (James at Beacon Financial Group) lives in the
+"Beacon Financial Fraud Demo: Show Section Script" doc. The repo side:
+
+```bash
+./demo/prepare_demo.sh             # T-30 min: reset Nomos (type RESET) + stage Jessica Lopez's takeover
+python3 -m demo.check_demo_state   # ready check, any time
+python3 -m demo.trigger_false_positive   # live, during Beat 3: Sofia Chen's VPN login
+```
+
+Customers: Jessica Lopez `cust_e43ae54d66b4` (opening takeover, staged) and
+Sofia Chen `cust_49c870f959dd` (live false positive, kept clean by the prep).
+
+## Running the demo (older, unscripted flow)
 
 1. Show Control Center: `stellar-offers` for "live data on this cluster", then
    the `fraud-copilot.*` topics and ksqlDB → Flow (the rules as a graph).

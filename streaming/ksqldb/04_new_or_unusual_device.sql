@@ -24,6 +24,7 @@ SELECT
   event_id,
   customer_id,
   device_id,
+  device_name,
   ip_address,
   `location`,
   auth_method
@@ -49,6 +50,7 @@ SELECT
   ARRAY[l.event_id] AS `related_event_ids`,
   MAP(
     'device_id' := l.device_id,
+    'device_name' := l.device_name,
     'auth_method' := l.auth_method,
     'ip_address' := l.ip_address,
     'city' := l.`location`->city,

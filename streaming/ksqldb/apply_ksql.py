@@ -17,6 +17,9 @@ Usage:
   # tear down: stop our queries and drop our streams/tables (topics are kept)
   python3 streaming/ksqldb/apply_ksql.py --url http://localhost:8088 --drop
 
+  # full reset: also delete our fraud-copilot.* topics (data is gone)
+  python3 streaming/ksqldb/apply_ksql.py --url http://localhost:8088 --drop --delete-topics
+
 --drop only touches objects defined in these .sql files. It never runs
 TERMINATE ALL, because the Nomos ksqlDB cluster is shared.
 """
@@ -40,6 +43,8 @@ DEFAULT_FILES = [
     "04_new_or_unusual_device.sql",
     "05_impossible_travel.sql",
     "06_case_actions.sql",
+    "07_auto_containment.sql",
+    "08_risky_transfer.sql",
 ]
 STREAMS_PROPERTIES = {"ksql.streams.auto.offset.reset": "earliest"}
 OBJECT_RE = re.compile(
@@ -95,6 +100,11 @@ def apply(url: str, files: list[str]) -> None:
             try:
                 result = post(url, stmt)
             except RuntimeError as e:
+                # INSERT INTO has no IF NOT EXISTS; each one has a fixed
+                # QUERY_ID, so "already exists" on a re-run means it's running.
+                if first_line.upper().startswith("INSERT INTO") and "already" in str(e).lower():
+                    print(f"[skip] {name}: {first_line}  (query already running)")
+                    continue
                 print(f"[FAIL] {name}: {first_line}\n       {e}", file=sys.stderr)
                 sys.exit(1)
             status = ""
@@ -103,24 +113,43 @@ def apply(url: str, files: list[str]) -> None:
             print(f"[ok]   {name}: {first_line}  {status}")
 
 
-def drop(url: str, files: list[str]) -> None:
-    objects = []  # (kind, NAME) in creation order
+TOPIC_RE = re.compile(r"KAFKA_TOPIC\s*=\s*'([^']+)'", re.I)
+QUERY_ID_RE = re.compile(r"QUERY_ID\s*=\s*'([^']+)'", re.I)
+
+
+def drop(url: str, files: list[str], delete_topics: bool = False) -> None:
+    objects = []  # (kind, NAME, topic) in creation order
     for name in files:
-        for kind, obj in OBJECT_RE.findall((HERE / name).read_text()):
-            objects.append((kind.upper(), obj.upper()))
-    ours = {obj for _, obj in objects}
+        for stmt in split_statements((HERE / name).read_text()):
+            m = OBJECT_RE.search(stmt)
+            if m:
+                t = TOPIC_RE.search(stmt)
+                objects.append((m.group(1).upper(), m.group(2).upper(), t.group(1) if t else m.group(2).upper()))
+    ours = {obj for _, obj, _ in objects}
+    # INSERT INTO queries with a fixed QUERY_ID (07, 08) are terminated by id
+    # too: with --files 08_risky_transfer.sql alone, their sink
+    # (CASE_ACTIONS_KEYED) isn't in `ours`, but their source is about to be dropped.
+    our_query_ids = {m.group(1).upper() for name in files
+                     for m in QUERY_ID_RE.finditer((HERE / name).read_text())}
 
     queries = post(url, "SHOW QUERIES;")[0].get("queries", [])
     for q in queries:
         sinks = {s.upper() for s in q.get("sinks", [])}
-        if sinks & ours:
+        if sinks & ours or str(q.get("id", "")).upper() in our_query_ids:
             post(url, f"TERMINATE {q['id']};")
             print(f"[term] {q['id']} -> {', '.join(sorted(sinks))}")
 
-    for kind, obj in reversed(objects):
+    # Several objects can share a topic (login_stream/login_stream_b,
+    # hv_windows/hv_windows_stream, the 07 views). With --delete-topics, only
+    # the LAST object dropped for a topic (the first one created) deletes it.
+    first_for_topic = {}
+    for kind, obj, topic in objects:
+        first_for_topic.setdefault(topic, obj)
+    for kind, obj, topic in reversed(objects):
+        delete = delete_topics and first_for_topic[topic] == obj and topic.startswith("fraud-copilot.")
         try:
-            post(url, f"DROP {kind} IF EXISTS {obj};")
-            print(f"[drop] {kind} {obj}")
+            post(url, f"DROP {kind} IF EXISTS {obj}{' DELETE TOPIC' if delete else ''};")
+            print(f"[drop] {kind} {obj}" + (f"  (deleted topic {topic})" if delete else ""))
         except RuntimeError as e:
             print(f"[warn] DROP {kind} {obj}: {e}", file=sys.stderr)
 
@@ -130,10 +159,12 @@ def main() -> None:
     p.add_argument("--url", default="http://localhost:8088", help="ksqlDB server URL")
     p.add_argument("--files", nargs="*", default=DEFAULT_FILES, help="which .sql files, in order")
     p.add_argument("--drop", action="store_true", help="terminate our queries and drop our objects")
+    p.add_argument("--delete-topics", action="store_true",
+                   help="with --drop: also delete our fraud-copilot.* topics (all demo data is lost)")
     args = p.parse_args()
 
     if args.drop:
-        drop(args.url, args.files)
+        drop(args.url, args.files, args.delete_topics)
     else:
         apply(args.url, args.files)
 

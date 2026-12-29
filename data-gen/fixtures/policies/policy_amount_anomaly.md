@@ -1,18 +1,23 @@
 # Policy: Amount Anomaly
 
-**Rule:** `amount_anomaly` — a transaction amount significantly above the
-customer's historical average for that merchant category (see
-`customer_behavior.json`, typically >5x average or >3 standard
-deviations).
+**Rule:** `amount_anomaly` — a transaction far above the customer's
+baseline average spend (more than 5x; high severity above 10x).
 
-## Permitted actions by severity
+## Automatic containment (already done)
 
-- **low** (3-5x average, familiar merchant category) — no action.
-- **medium** (5-10x average, or unfamiliar merchant category) — recommend
-  `contact_customer`.
-- **high** (>10x average, unfamiliar merchant category, and/or combined
-  with another signal such as a new device) — recommend `card_lock` and
-  `contact_customer`; escalate if unreachable.
+- **medium** (5-10x): "Was this you?" text sent (`verification_text`).
+- **high** (>10x): `temporary_hold` on card and online banking, plus the text.
+
+## Case resolution (recommend; analyst approves)
+
+- **Fraud likely** — the amount is >10x, the merchant category is new for the
+  customer, or another signal fired (new device, foreign location, failed
+  logins): recommend `keep_hold`, `reissue_card`,
+  `reverse_transactions` for the anomalous charge, and `contact_customer`.
+  Add `escalate` if it is part of a multi-signal account takeover.
+- **Likely legitimate** — a single large purchase in a familiar category,
+  from a trusted device, in the home location, with nothing else unusual:
+  recommend `release_hold` (if held) or `no_action`.
 
 ## Notes for the investigating agent
 

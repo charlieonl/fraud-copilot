@@ -13,6 +13,7 @@
     "timestamp": {"type": "string", "format": "date-time"},
     "customer_id": {"type": "string"},
     "device_id": {"type": "string"},
+    "device_name": {"type": ["string", "null"], "description": "Optional friendly device name from the banking app"},
     "ip_address": {"type": "string"},
     "location": {
       "type": "object",
